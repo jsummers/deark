@@ -133,6 +133,8 @@ typedef struct localctx_ilbm {
 	u8 uses_color_cycling;
 	u8 color_cycling_warned;
 	u8 is_sham;
+	u8 sham_rowsperpal;
+	i64 sham_data_startpos; // valid if is_sham
 	u8 is_ctbl;
 	u8 is_pchg;
 	u8 is_beam;
@@ -240,7 +242,7 @@ static void on_multipalette_enabled(deark *c, lctx *d)
 		de_warn(c, "This is a multi-palette image, which is not correctly supported.");
 	}
 	else {
-		de_err(c, "Multi-palette ILBM images are not supported. "
+		de_err(c, "This type of multi-palette ILBM image is not supported. "
 			"(\"-opt ilbm:allowspecial\" to decode anyway)");
 	}
 }
@@ -1241,6 +1243,11 @@ static int init_imgbody_info(deark *c, lctx *d, struct imgbody_info *ibi, int is
 		}
 	}
 
+	if(d->is_sham && (d->is_pchg || d->is_ctbl || d->is_beam)) {
+		de_err(c, "Unsupported multi-palette format");
+		goto done;
+	}
+
 	if(d->formtype==CODE_MLDF && d->planes_raw<=8 && !d->found_cmap &&
 		!d->have_pal_alt && !d->opt_allowmldfnopal)
 	{
@@ -2196,11 +2203,51 @@ static void do_ansq(deark *c, lctx *d, i64 pos1, i64 len)
 	de_dbg_indent(c, -1);
 }
 
+static void acquire_SHAM_palette(deark *c, lctx *d, i64 rownum)
+{
+	UI k;
+	i64 pos;
+	dbuf *inf = c->infile;
+
+	if(d->sham_rowsperpal==2) {
+		if(rownum%2) goto done; // Reuse previous palette
+		pos = d->sham_data_startpos + 32*(rownum/2);
+	}
+	else {
+		pos = d->sham_data_startpos + 32*rownum;
+	}
+
+	de_dbg2(c, "SHAM palette for row %"I64_FMT" at %"I64_FMT, rownum, pos);
+
+	de_dbg_indent(c, 1);
+	for(k=0; k<16; k++) {
+		UI x;
+		de_colorsample clr_r, clr_g, clr_b;
+
+		x = (UI)dbuf_getu16be_p(inf, &pos);
+		clr_r = ((x>>8)&0x0f)*17;
+		clr_g = ((x>>4)&0x0f)*17;
+		clr_b = (x&0x0f)*17;
+		d->pal[k] = DE_MAKE_RGB(clr_r, clr_g, clr_b);
+		if(c->debug_level>=3) {
+			de_dbg_pal_entry(c, k, d->pal[k]);
+		}
+	}
+	de_dbg_indent(c, -1);
+
+done:
+	;
+}
+
 static void render_pixel_row_ham6(deark *c, lctx *d, i64 rownum, const u32 *rowbuf,
 	UI rowbuf_size, de_bitmap *img)
 {
 	UI i;
 	u8 cr, cg, cb;
+
+	if(d->is_sham) {
+		acquire_SHAM_palette(c, d, rownum);
+	}
 
 	// At the beginning of each row, the color accumulators are
 	// initialized to palette entry 0.
@@ -2210,9 +2257,9 @@ static void render_pixel_row_ham6(deark *c, lctx *d, i64 rownum, const u32 *rowb
 
 	for(i=0; i<rowbuf_size; i++) {
 		de_color clr;
-		u8 val = rowbuf[i] & 0xff;
+		u8 val = rowbuf[i] & 0x3f;
 
-		switch((val>>4)&0x3) {
+		switch(val>>4) {
 		case 0x1: // Modify blue value
 			cb = 17*(val&0x0f);
 			break;
@@ -2612,6 +2659,59 @@ static void on_frame_end(deark *c, lctx *d)
 	d->num_frames_finished++;
 }
 
+static void do_sham_chunk(deark *c, lctx *d, struct de_iffctx *ictx)
+{
+	i64 n;
+	i64 pos;
+	u8 sham_errflag = 0;
+	i64 size_if_1rpp;
+	i64 size_if_2rpp;
+
+	d->is_sham = 1;
+
+	if(d->planes_raw != 6) {
+		sham_errflag = 1;
+		goto done;
+	}
+
+	pos = ictx->chunkctx->dpos;
+	n = dbuf_getu16be_p(ictx->f, &pos); // version?
+	if(n != 0) {
+		sham_errflag = 1;
+		goto done;
+	}
+
+	size_if_1rpp = 2 + d->height * 32;
+	size_if_2rpp = 2 + ((d->height+1)/2) * 32;
+	if(ictx->chunkctx->dlen == size_if_1rpp) {
+		d->sham_rowsperpal = 1;
+	}
+	else if(ictx->chunkctx->dlen == size_if_2rpp) {
+		d->sham_rowsperpal = 2;
+	}
+	else if(ictx->chunkctx->dlen > size_if_1rpp) {
+		d->sham_rowsperpal = 1;
+	}
+	else if((ictx->chunkctx->dlen < size_if_2rpp) &&
+		(ictx->chunkctx->dlen >= size_if_2rpp-32))
+	{
+		d->sham_rowsperpal = 2;
+	}
+	else {
+		sham_errflag = 1;
+		goto done;
+	}
+
+	de_dbg(c, "SHAM rows/pal: %u", (UI)d->sham_rowsperpal);
+	d->sham_data_startpos = pos;
+
+done:
+	if(sham_errflag) {
+		d->errflag = 1;
+		de_err(c, "Bad or unsupported SHAM image");
+	}
+}
+
 static int my_iff_chunk_handler(struct de_iffctx *ictx)
 {
 	deark *c = ictx->c;
@@ -2713,8 +2813,8 @@ static int my_iff_chunk_handler(struct de_iffctx *ictx)
 		ictx->handled = 1;
 		break;
 	case CODE_SHAM:
-		d->is_sham = 1;
-		on_multipalette_enabled(c, d);
+		do_sham_chunk(c, d, ictx);
+		ictx->handled = 1;
 		break;
 	case CODE_PCHG:
 		d->is_pchg = 1;
