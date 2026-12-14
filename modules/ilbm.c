@@ -106,7 +106,7 @@ typedef struct localctx_ilbm {
 	char formtype_sanitized_sz[8];
 	i64 main_chunk_endpos;
 	int FORM_level; // nesting level of the frames' FORM chunks
-	int errflag;
+	int errflag; // Disables most image processing; parsing may continue
 	int num_frames_started;
 	int num_frames_finished;
 	int debug_frame_buffer;
@@ -115,7 +115,7 @@ typedef struct localctx_ilbm {
 #define TRANS_AUTO     2
 	u8 trans_setting;
 	u8 fixpal_setting;
-	u8 opt_allowsham;
+	u8 opt_allowunsuppmultipal;
 	u8 opt_allowhame;
 	u8 opt_allowmldfnopal;
 	u8 opt_anim_includedups;
@@ -132,9 +132,10 @@ typedef struct localctx_ilbm {
 	u8 ehb_flag; // "extra halfbrite"
 	u8 uses_color_cycling;
 	u8 color_cycling_warned;
-	u8 is_sham;
+	u8 found_sham;
+	u8 is_valid_sham;
 	u8 sham_rowsperpal;
-	i64 sham_data_startpos; // valid if is_sham
+	i64 sham_data_startpos; // valid if is_valid_sham
 	u8 is_ctbl;
 	u8 is_pchg;
 	u8 is_beam;
@@ -234,11 +235,11 @@ static void on_color_cycling_enabled(deark *c, lctx *d)
 
 static void on_multipalette_enabled(deark *c, lctx *d)
 {
-	if(!d->opt_allowsham) {
+	if(!d->opt_allowunsuppmultipal) {
 		d->errflag = 1;
 	}
 	if(d->multipalette_warned) return;
-	if(d->opt_allowsham) {
+	if(d->opt_allowunsuppmultipal) {
 		de_warn(c, "This is a multi-palette image, which is not correctly supported.");
 	}
 	else {
@@ -1128,6 +1129,9 @@ static void fixup_palette(deark *c, lctx *d)
 		pal_fixup4(c, d);
 		return;
 	}
+	if(d->is_valid_sham && d->planes_raw==4) {
+		return; // The main palette isn't used in this format.
+	}
 
 	for(k=0; k<d->pal_ncolors; k++) {
 		cr = DE_COLOR_R(d->pal[k]);
@@ -1216,6 +1220,54 @@ static void do_before_image_chunk(deark *c, lctx *d)
 	d->camg_changed_flag = 0;
 }
 
+static void init_multipal_SHAM(deark *c, lctx *d)
+{
+	u8 sham_errflag = 0;
+
+	if(d->planes_raw==6 && d->is_ham6) {
+		;
+	}
+	else if(d->planes_raw==4) {
+		// SHAM extended palettes are compatible with 4-bit images, even
+		// though they're not HAM. Such files exist.
+		;
+	}
+	else {
+		sham_errflag = 1;
+		goto done;
+	}
+
+done:
+	if(sham_errflag) {
+		d->is_valid_sham = 0;
+		if(!d->opt_allowunsuppmultipal) {
+			d->errflag = 1;
+			de_err(c, "Bad or unsupported SHAM image");
+		}
+	}
+}
+
+static void init_multipal(deark *c, lctx *d)
+{
+	if(d->is_pchg || d->is_ctbl || d->is_beam) {
+		if(d->is_valid_sham) {
+			// Files can have both PCHG and SHAM, apparently.
+			de_warn(c, "Image has multiple multi-palette methods");
+		}
+		else {
+			on_multipalette_enabled(c, d);
+			if(d->errflag) goto done;
+		}
+	}
+
+	if(d->is_valid_sham) {
+		init_multipal_SHAM(c, d);
+	}
+
+done:
+	;
+}
+
 static int init_imgbody_info(deark *c, lctx *d, struct imgbody_info *ibi, int is_thumb)
 {
 	int retval = 0;
@@ -1243,10 +1295,8 @@ static int init_imgbody_info(deark *c, lctx *d, struct imgbody_info *ibi, int is
 		}
 	}
 
-	if(d->is_sham && (d->is_pchg || d->is_ctbl || d->is_beam)) {
-		de_err(c, "Unsupported multi-palette format");
-		goto done;
-	}
+	init_multipal(c, d);
+	if(d->errflag) goto done;
 
 	if(d->formtype==CODE_MLDF && d->planes_raw<=8 && !d->found_cmap &&
 		!d->have_pal_alt && !d->opt_allowmldfnopal)
@@ -2245,7 +2295,7 @@ static void render_pixel_row_ham6(deark *c, lctx *d, i64 rownum, const u32 *rowb
 	UI i;
 	u8 cr, cg, cb;
 
-	if(d->is_sham) {
+	if(d->is_valid_sham) {
 		acquire_SHAM_palette(c, d, rownum);
 	}
 
@@ -2323,6 +2373,10 @@ static void render_pixel_row_normal(deark *c, lctx *d, struct imgbody_info *ibi,
 	i64 rownum, const u32 *rowbuf, UI rowbuf_size, de_bitmap *img)
 {
 	UI k;
+
+	if(d->is_valid_sham && d->planes_raw==4) {
+		acquire_SHAM_palette(c, d, rownum);
+	}
 
 	for(k=0; k<rowbuf_size; k++) {
 		de_bitmap_setpixel_rgb(img, (i64)k, rownum, d->pal[(UI)rowbuf[k] & 0xff]);
@@ -2667,9 +2721,8 @@ static void do_sham_chunk(deark *c, lctx *d, struct de_iffctx *ictx)
 	i64 size_if_1rpp;
 	i64 size_if_2rpp;
 
-	d->is_sham = 1;
-
-	if(d->planes_raw != 6) {
+	d->found_sham = 1;
+	if(!d->found_bmhd) {
 		sham_errflag = 1;
 		goto done;
 	}
@@ -2707,8 +2760,13 @@ static void do_sham_chunk(deark *c, lctx *d, struct de_iffctx *ictx)
 
 done:
 	if(sham_errflag) {
-		d->errflag = 1;
-		de_err(c, "Bad or unsupported SHAM image");
+		if(!d->opt_allowunsuppmultipal) {
+			d->errflag = 1;
+			de_err(c, "Bad or unsupported SHAM image");
+		}
+	}
+	else {
+		d->is_valid_sham = 1;
 	}
 }
 
@@ -2818,15 +2876,12 @@ static int my_iff_chunk_handler(struct de_iffctx *ictx)
 		break;
 	case CODE_PCHG:
 		d->is_pchg = 1;
-		on_multipalette_enabled(c, d);
 		break;
 	case CODE_CTBL:
 		d->is_ctbl = 1;
-		on_multipalette_enabled(c, d);
 		break;
 	case CODE_BEAM:
 		d->is_beam = 1;
-		on_multipalette_enabled(c, d);
 		break;
 	case CODE_CLUT:
 		d->found_clut = 1;
@@ -2994,7 +3049,7 @@ static void print_summary(deark *c, lctx *d)
 
 	if(d->ham_flag) summary_append(s, "HAM");
 	if(d->ehb_flag) summary_append(s, "EHB");
-	if(d->is_sham) summary_append(s, "SHAM");
+	if(d->found_sham) summary_append(s, "SHAM");
 	if(d->is_pchg) summary_append(s, "PCHG");
 	if(d->is_ctbl) summary_append(s, "CTBL");
 	if(d->is_beam) summary_append(s, "BEAM");
@@ -3100,7 +3155,7 @@ static void de_run_ilbm_or_anim(deark *c, de_module_params *mparams)
 	}
 
 	if(de_get_ext_option_bool(c, "ilbm:allowspecial", 0)) {
-		d->opt_allowsham = 1;
+		d->opt_allowunsuppmultipal = 1;
 		d->opt_allowhame = 1;
 		d->opt_allowmldfnopal = 1;
 	}
@@ -3108,8 +3163,8 @@ static void de_run_ilbm_or_anim(deark *c, de_module_params *mparams)
 
 	// allowsham is deprecated
 	opt = de_get_ext_option_bool(c, "ilbm:allowsham", -1);
-	if(opt==0) d->opt_allowsham = 0;
-	else if(opt>0) d->opt_allowsham = 1;
+	if(opt==0) d->opt_allowunsuppmultipal = 0;
+	else if(opt>0) d->opt_allowunsuppmultipal = 1;
 
 	id = (u32)de_getu32be(0);
 	if(id!=CODE_FORM) {
