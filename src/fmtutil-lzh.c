@@ -2612,11 +2612,7 @@ static UI ic1_read_distance(struct lzh_ctx *cctx)
 			if(code11_param) {
 				UI n_extra_bits3;
 
-				if(bd>=1644 && bd<=1664) {
-					// FIXME: This hack shouldn't be here, and this range may be wrong.
-					// 1642 needs to NOT be included
-					// 1643 unknown
-					// 1644 needs to be included
+				if(bd>=1645 && bd<=1664) {
 					n_extra_bits3 = 11;
 				}
 				else if(bd>43008) {
