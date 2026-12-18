@@ -159,6 +159,10 @@ static void do_read_raster(deark *c, lctx *d, struct page_ctx *pg)
 			(int)pg->cc, (int)pg->raster_pos);
 		goto done;
 	}
+	if(!de_good_image_dimensions(c, pg->w, pg->h) || pg->w>4096 || pg->h>4096) {
+		de_err(c, "Invalid or unsupported character dimensions (%d x %d)", pg->w, pg->h);
+		goto done;
+	}
 
 	// Make sure we have room for the new character
 	if(d->font->num_chars+1 > d->char_array_alloc) {
@@ -200,7 +204,7 @@ static void do_read_raster(deark *c, lctx *d, struct page_ctx *pg)
 		u8 *srcbitmap;
 		i64 srcbitmap_size;
 
-		srcbitmap_size = (pg->w*pg->h+7)/8;
+		srcbitmap_size = (expected_num_pixels+7)/8;
 		srcbitmap = de_malloc(c, srcbitmap_size);
 		de_read(srcbitmap, pg->raster_pos, srcbitmap_size);
 		for(j=0; j<pg->h; j++) {
