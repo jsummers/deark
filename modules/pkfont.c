@@ -200,7 +200,7 @@ static void do_read_raster(deark *c, lctx *d, struct page_ctx *pg)
 		u8 *srcbitmap;
 		i64 srcbitmap_size;
 
-		srcbitmap_size = (pg->w*pg->h+7)/8;
+		srcbitmap_size = (expected_num_pixels+7)/8;
 		srcbitmap = de_malloc(c, srcbitmap_size);
 		de_read(srcbitmap, pg->raster_pos, srcbitmap_size);
 		for(j=0; j<pg->h; j++) {
@@ -391,6 +391,18 @@ static int do_char_descr(deark *c, lctx *d, i64 pos, i64 *bytesused)
 	de_dbg(c, "pl=%d cc=%d tfm=%d dm=%d w=%d h=%d hoff=%d voff=%d",
 		(int)pl, (int)pg->cc, (int)pg->tfm, (int)pg->dm, (int)pg->w, (int)pg->h,
 		(int)pg->hoff, (int)pg->voff);
+
+	// TODO: Some glpyhs are legitimately so large that we don't support them.
+	// I've found up to width 797, and height 256.
+	// I'm not sure what to do about that. Note that widths slightly over 300
+	// could cause the default PNG image size limit
+	// (DE_DEFAULT_MAX_IMAGE_DIMENSION, 10000) to be exceeded.
+
+	if(pg->w>DE_FONT_MAX_GLYPH_W || pg->h>DE_FONT_MAX_GLYPH_H) {
+		de_err(c, "Character too large (%d"DE_CHAR_TIMES"%d); not supported",
+			pg->w, pg->h);
+		goto done;
+	}
 
 	pg->raster_len = (pos+tfm_offs+pl)-pg->raster_pos;
 	do_read_raster(c, d, pg);

@@ -896,6 +896,7 @@ in the readme file.)
 * PFF2 font (module="pff2")
 
 * PK font (Packed Font) (module="pkfont") (partial support)
+  - Fonts with very large glyphs aren't supported.
 
 * Unifont HEX (module="unifont_hex")
   - Cannot be autodetected. Use "-m unifont_hex".

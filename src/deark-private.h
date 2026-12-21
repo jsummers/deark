@@ -1252,6 +1252,9 @@ struct de_bitmap_font_char {
 	u8 *bitmap;
 };
 
+#define DE_FONT_MAX_GLYPH_W 512
+#define DE_FONT_MAX_GLYPH_H 512
+
 struct de_bitmap_font {
 	int nominal_width, nominal_height;
 	i64 index_of_replacement_char; // -1 if none

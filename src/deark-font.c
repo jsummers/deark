@@ -458,7 +458,9 @@ static void bitmap_font_to_image(deark *c, struct de_bitmap_font *font1, de_finf
 
 	if(fctx->font->num_chars<1) goto done;
 	if(fctx->font->num_chars>17*65536) goto done;
-	if(fctx->font->nominal_width>512 || fctx->font->nominal_height>512) {
+	if(fctx->font->nominal_width>DE_FONT_MAX_GLYPH_W ||
+		fctx->font->nominal_height>DE_FONT_MAX_GLYPH_H)
+	{
 		de_err(c, "Font size too big (%d"DE_CHAR_TIMES"%d). Not supported.",
 			(int)fctx->font->nominal_width, (int)fctx->font->nominal_height);
 		goto done;
